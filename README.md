@@ -60,7 +60,7 @@ For an encrypted connection use `config-sample.json` as template (`cp config-sam
 The broker certificate is always verified and `host` must match the certificate's hostname. Certificates from public CAs (e.g. Let's Encrypt) work out of the box. For a private CA or self-signed certificate add `"mqtt_ca": "/path/to/ca.crt"` (PEM file). `"mqtt_reject_unauthorized": false` disables certificate verification and is meant for testing only.
 
 ### Setting up devices.conf:
-If you use the "tuya-cli wizard" method to acquire your device keys you can leverage the output of this tool as the start of your devices.conf file.  Otherwise, you want to create a file using a formate like this:
+If you use the "tuya-cli wizard" method to acquire your device keys you can leverage the output of this tool as the start of your devices.conf file.  tuya-cli is not a dependency of tuya-mqtt; run it on demand with `npx @tuyapi/cli wizard` (or install it globally with `npm install -g @tuyapi/cli`).  Otherwise, you want to create a file using a formate like this:
 ```
 [
   {
