@@ -27,3 +27,5 @@ Dockerfile
 .dockerignore
 docker-compose.yaml
 *.md
+config-sample.json
+config.json.sample

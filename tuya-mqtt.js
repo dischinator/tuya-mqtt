@@ -100,7 +100,11 @@ const main = async() => {
         mqtt_user: process.env.TUYA_MQTT_USER,
         mqtt_pass: process.env.TUYA_MQTT_PASS,
         qos: process.env.TUYA_MQTT_QOS && Number(process.env.TUYA_MQTT_QOS),
-        retain: process.env.TUYA_MQTT_RETAIN && process.env.TUYA_MQTT_RETAIN === 'true'
+        retain: process.env.TUYA_MQTT_RETAIN && process.env.TUYA_MQTT_RETAIN === 'true',
+        mqtt_protocol: process.env.TUYA_MQTT_PROTOCOL,
+        mqtt_ca: process.env.TUYA_MQTT_CA,
+        mqtt_reject_unauthorized: process.env.TUYA_MQTT_REJECT_UNAUTHORIZED &&
+            process.env.TUYA_MQTT_REJECT_UNAUTHORIZED !== 'false'
     }
     for (const [key, value] of Object.entries(envConfig)) {
         if (value !== undefined && value !== '') CONFIG[key] = value
@@ -118,6 +122,23 @@ const main = async() => {
     }
     if (typeof CONFIG.retain == 'undefined') {
         CONFIG.retain = false
+    }
+
+    // Optional TLS: mqtt_protocol "mqtts" (default port 8883), certificate is
+    // verified against Node's built-in CAs or the CA file given in mqtt_ca
+    if (CONFIG.mqtt_protocol && !['mqtt', 'mqtts'].includes(CONFIG.mqtt_protocol)) {
+        console.error('Invalid mqtt_protocol "'+CONFIG.mqtt_protocol+'" (allowed: mqtt, mqtts)')
+        process.exit(1)
+    }
+    let mqttCa
+    if (CONFIG.mqtt_ca) {
+        try {
+            mqttCa = fs.readFileSync(CONFIG.mqtt_ca)
+        } catch (e) {
+            console.error('Unable to read CA file '+CONFIG.mqtt_ca+'!')
+            debugError(e)
+            process.exit(1)
+        }
     }
 
     try {
@@ -139,6 +160,9 @@ const main = async() => {
         port: CONFIG.port,
         username: CONFIG.mqtt_user,
         password: CONFIG.mqtt_pass,
+        protocol: CONFIG.mqtt_protocol,
+        ca: mqttCa,
+        rejectUnauthorized: CONFIG.mqtt_reject_unauthorized !== false,
         will: {
           topic: CONFIG.topic + 'proxy/LWT',
           payload: 'offline',

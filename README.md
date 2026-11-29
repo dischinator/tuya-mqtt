@@ -45,6 +45,20 @@ Edit config.json with your MQTT broker settings and save:
 nano config.json 
 ```
 
+#### TLS connection to the MQTT broker
+For an encrypted connection use `config-sample.json` as template (`cp config-sample.json config.json`) or add `"mqtt_protocol": "mqtts"` to your config.json and set `port` to the broker's TLS port (default 8883 if `port` is omitted):
+```
+{
+    "host": "mqtt.example.com",
+    "port": 8883,
+    "topic": "tuya/",
+    "mqtt_user": "",
+    "mqtt_pass": "",
+    "mqtt_protocol": "mqtts"
+}
+```
+The broker certificate is always verified and `host` must match the certificate's hostname. Certificates from public CAs (e.g. Let's Encrypt) work out of the box. For a private CA or self-signed certificate add `"mqtt_ca": "/path/to/ca.crt"` (PEM file). `"mqtt_reject_unauthorized": false` disables certificate verification and is meant for testing only.
+
 ### Setting up devices.conf:
 If you use the "tuya-cli wizard" method to acquire your device keys you can leverage the output of this tool as the start of your devices.conf file.  Otherwise, you want to create a file using a formate like this:
 ```
@@ -122,6 +136,9 @@ All settings from `config.json` can be overridden by environment variables (prec
 | `TUYA_MQTT_PASS` | `mqtt_pass` | – |
 | `TUYA_MQTT_QOS` | `qos` | `1` |
 | `TUYA_MQTT_RETAIN` | `retain` (`true`/`false`) | `false` |
+| `TUYA_MQTT_PROTOCOL` | `mqtt_protocol` (`mqtt`/`mqtts`) | `mqtt` |
+| `TUYA_MQTT_CA` | `mqtt_ca` (path to CA file, PEM) | Node's built-in CAs |
+| `TUYA_MQTT_REJECT_UNAUTHORIZED` | `mqtt_reject_unauthorized` (`true`/`false`) | `true` |
 | `DEBUG` | – | `tuya-mqtt:info,tuya-mqtt:error` (image) |
 
 Credentials should stay in the mounted `config.json`: environment variables are visible via `podman inspect`.
