@@ -27,6 +27,11 @@ services:
     # Config-Dateien (Rechte 600/640 des Host-Users) lesbar sind, ohne sie zu ändern.
     # userns_mode: "keep-id:uid=10003,gid=10003"
 
+    # Suchdomäne für Kurznamen der Geräte in devices.conf (der Container übernimmt
+    # die Suchdomäne des Hosts nicht, sondern nutzt nur "dns.podman")
+    dns_search:
+      - home.dischnet.de
+
     # Nicht geheime Einstellungen (überschreiben config.json):
     environment:
       DEBUG: "tuya-mqtt:info,tuya-mqtt:error"

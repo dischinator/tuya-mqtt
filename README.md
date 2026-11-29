@@ -120,7 +120,7 @@ The verbosity is controlled by `DEBUG` in `docker-compose.yaml` (default `tuya-m
 
 The root filesystem is read-only; only `/tmp` is writable (tmpfs). tuya-mqtt itself does not write any files. `merge-devices.js` writes `devices.conf` and is meant to be run locally, not in the container.
 
-Device hostnames in `devices.conf` are resolved with the host's DNS servers (and, with Podman, the host's `/etc/hosts`). mDNS names (`*.local`) do not resolve in the default bridge network. Devices without an `ip` entry require UDP broadcast discovery, which needs `network_mode: host`.
+Device hostnames in `devices.conf` are resolved with the host's DNS servers (and, with Podman, the host's `/etc/hosts`). The host's search domain is **not** passed into the container, so short hostnames only resolve if the search domain is set via `dns_search:` in `docker-compose.yaml` (alternatively use fully qualified names in `devices.conf`). mDNS/LLMNR names (e.g. `*.local`) do not resolve in the default bridge network. Devices without an `ip` entry require UDP broadcast discovery, which needs `network_mode: host`.
 
 ### Environment variables
 All settings from `config.json` can be overridden by environment variables (precedence: environment variable > config file > default). If `host` and `topic` are provided via environment, `config.json` is optional. Non-secret settings may go into `environment:` in `docker-compose.yaml`.
