@@ -113,6 +113,8 @@ class RGBTWLight extends TuyaDevice {
             name: null,   // Entity übernimmt den Gerätenamen (device.name), keine Doppelung
             state_topic: this.baseTopic+'state',
             command_topic: this.baseTopic+'command',
+            payload_on: 'on',
+            payload_off: 'off',
             brightness_state_topic: this.baseTopic+'color_brightness_state',
             brightness_command_topic: this.baseTopic+'color_brightness_command',
             brightness_scale: 100,

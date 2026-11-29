@@ -33,6 +33,8 @@ class SimpleSwitch extends TuyaDevice {
             name: (this.config.name) ? this.config.name : this.config.id,
             state_topic: this.baseTopic+'state',
             command_topic: this.baseTopic+'command',
+            payload_on: 'on',
+            payload_off: 'off',
             availability_topic: this.baseTopic+'status',
             payload_available: 'online',
             payload_not_available: 'offline',

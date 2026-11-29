@@ -57,6 +57,8 @@ class SimpleDimmer extends TuyaDevice {
             name: (this.config.name) ? this.config.name : this.config.id,
             state_topic: this.baseTopic+'state',
             command_topic: this.baseTopic+'command',
+            payload_on: 'on',
+            payload_off: 'off',
             brightness_state_topic: this.baseTopic+'brightness_state',
             brightness_command_topic: this.baseTopic+'brightness_command',
             brightness_scale: 100,
