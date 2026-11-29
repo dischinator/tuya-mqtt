@@ -109,7 +109,8 @@ class RGBTWLight extends TuyaDevice {
         const configTopic = 'homeassistant/light/'+this.config.id+'/config'
 
         const discoveryData = {
-            name: (this.config.name) ? this.config.name : this.config.id,
+            // name: (this.config.name) ? this.config.name : this.config.id,
+            name: null,   // Entity übernimmt den Gerätenamen (device.name), keine Doppelung
             state_topic: this.baseTopic+'state',
             command_topic: this.baseTopic+'command',
             brightness_state_topic: this.baseTopic+'color_brightness_state',

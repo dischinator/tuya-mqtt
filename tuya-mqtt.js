@@ -109,6 +109,12 @@ const main = async() => {
         port: CONFIG.port,
         username: CONFIG.mqtt_user,
         password: CONFIG.mqtt_pass,
+        will: {
+          topic: CONFIG.topic + 'proxy/LWT',
+          payload: 'offline',
+          qos: 1,
+          retain: true
+        }
     })
 
     mqttClient.on('connect', function (err) {
@@ -117,6 +123,7 @@ const main = async() => {
         mqttClient.subscribe(topic)
         mqttClient.subscribe('homeassistant/status')
         mqttClient.subscribe('hass/status')
+        mqttClient.publish(CONFIG.topic + 'proxy/LWT', 'online', { qos: 1, retain: true });
         initDevices(configDevices, mqttClient)
     })
 
