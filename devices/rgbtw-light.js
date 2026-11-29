@@ -115,14 +115,12 @@ class RGBTWLight extends TuyaDevice {
             command_topic: this.baseTopic+'command',
             payload_on: 'on',
             payload_off: 'off',
-            brightness_state_topic: this.baseTopic+'color_brightness_state',
-            brightness_command_topic: this.baseTopic+'color_brightness_command',
+            // Modusabhängige Helligkeit (Weiß- oder Farbhelligkeit), siehe publishTopics()/processDeviceCommand()
+            brightness_state_topic: this.baseTopic+'brightness_state',
+            brightness_command_topic: this.baseTopic+'brightness_command',
             brightness_scale: 100,
             hs_state_topic: this.baseTopic+'hs_state',
             hs_command_topic: this.baseTopic+'hs_command',
-            white_value_state_topic: this.baseTopic+'white_brightness_state',
-            white_value_command_topic: this.baseTopic+'white_brightness_command',
-            white_value_scale: 100,
             availability_topic: this.baseTopic+'status',
             payload_available: 'online',
             payload_not_available: 'offline',
@@ -135,11 +133,96 @@ class RGBTWLight extends TuyaDevice {
             discoveryData.color_temp_command_topic = this.baseTopic+'color_temp_command'
             discoveryData.min_mireds = this.config.minColorTemp
             discoveryData.max_mireds = this.config.maxColorTemp
+            // color_mode explizit melden (hs/color_temp), statt HA ihn aus dem zuletzt
+            // empfangenen hs_state/color_temp_state ableiten zu lassen
+            discoveryData.color_mode_state_topic = this.baseTopic+'color_mode_state'
         }
 
         debugDiscovery('Home Assistant config topic: '+configTopic)
         debugDiscovery(discoveryData)
         this.publishMqtt(configTopic, JSON.stringify(discoveryData))
+    }
+
+    // ---- Home Assistant: modusabhängige Topics -------------------------------------------
+    // Die zusätzlichen Topics brightness_state/brightness_command und color_mode_state hängen
+    // vom Modus-DPS ab und passen daher nicht ins deviceTopics-Schema (ein Topic = ein DPS).
+    // Alle bestehenden Topics (u. a. für FHEM) bleiben unverändert, nur hs_state (wird nur
+    // von HA genutzt) entfällt im Weißlicht-Modus.
+
+    // Modus für die Befehlsweiterleitung: zuletzt gesendeter Modus hat Vorrang vor dem
+    // gemeldeten, solange das Gerät den Moduswechsel noch nicht bestätigt hat
+    isWhiteMode(useCommandMode) {
+        if (useCommandMode && this.commandMode) {
+            return this.commandMode === 'white'
+        }
+        return !!(this.dps[this.config.dpsMode] && this.dps[this.config.dpsMode].val === 'white')
+    }
+
+    isDpsUpdated(key) {
+        return !!(key && this.dps[key] && this.dps[key].updated)
+    }
+
+    // Gerät meldet einen Modus → gemerkten Befehlsmodus verwerfen
+    updateState(data) {
+        if (data && data.dps && data.dps.hasOwnProperty(this.config.dpsMode)) {
+            this.commandMode = undefined
+        }
+        super.updateState(data)
+    }
+
+    // Jeden gesendeten Moduswechsel merken (aus setLight() oder mode_command)
+    set(command) {
+        if (command && command.dps == this.config.dpsMode && typeof command.set === 'string') {
+            this.commandMode = command.set
+        }
+        return super.set(command)
+    }
+
+    // hs_state nur im Farb-/Szenenmodus senden, damit HA im Weißmodus nicht auf hs wechselt
+    getTopicState(deviceTopic, value) {
+        if (deviceTopic === this.deviceTopics.hs_state && this.isWhiteMode()) {
+            return undefined
+        }
+        return super.getTopicState(deviceTopic, value)
+    }
+
+    publishTopics() {
+        if (!this.connected) return
+
+        // updated-Flags vorher lesen, super.publishTopics() setzt sie zurück
+        const modeUpdated = this.isDpsUpdated(this.config.dpsMode)
+        const whiteUpdated = this.isDpsUpdated(this.config.dpsWhiteValue)
+        const colorUpdated = this.isDpsUpdated(this.config.dpsColor)
+
+        super.publishTopics()
+
+        const white = this.isWhiteMode()
+
+        // brightness_state: im Weißmodus Weißhelligkeit, sonst Farbhelligkeit (beides 0-100)
+        if (modeUpdated || (white ? whiteUpdated : colorUpdated)) {
+            const deviceTopic = this.deviceTopics[white ? 'white_brightness_state' : 'color_brightness_state']
+            const dps = this.dps[deviceTopic.key]
+            if (dps && dps.hasOwnProperty('val')) {
+                const state = this.getTopicState(deviceTopic, dps.val)
+                if (state) {
+                    this.publishMqtt(this.baseTopic+'brightness_state', state, true)
+                }
+            }
+        }
+
+        // color_mode_state nach den übrigen Topics senden, damit er das Letzte ist, was HA sieht
+        if (this.config.dpsColorTemp && modeUpdated) {
+            this.publishMqtt(this.baseTopic+'color_mode_state', white ? 'color_temp' : 'hs', true)
+        }
+    }
+
+    // brightness_command je nach Modus an white_brightness_command bzw.
+    // color_brightness_command weiterreichen (gleiche Skalierung/commandMath)
+    processDeviceCommand(command, commandTopic) {
+        if (commandTopic === 'brightness_command') {
+            commandTopic = this.isWhiteMode(true) ? 'white_brightness_command' : 'color_brightness_command'
+        }
+        super.processDeviceCommand(command, commandTopic)
     }
 
     async guessLightInfo() {

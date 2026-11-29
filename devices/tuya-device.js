@@ -598,8 +598,9 @@ class TuyaDevice {
                     targetMode = 'colour'
                 }
             } else {
-                // For other cases stay in existing mode
-                targetMode = this.dps[this.config.dpsMode].val
+                // For other cases stay in existing mode (a just commanded but not yet
+                // confirmed mode takes precedence, see RGBTWLight.set())
+                targetMode = this.commandMode || (this.dps[this.config.dpsMode] && this.dps[this.config.dpsMode].val)
             }
         }
 

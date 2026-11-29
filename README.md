@@ -188,6 +188,14 @@ For more details on using friendly topics, please read the [DEVICES](docs/DEVICE
 ### Home Assistant discovery
 The pre-defined devices (switch, dimmer, RGBTW light) send Home Assistant MQTT discovery messages to `homeassistant/<component>/<id>/config`. tuya-mqtt reports on/off states in lowercase (`on`/`off`), while Home Assistant expects `ON`/`OFF` by default and compares case-sensitively. The discovery data therefore sets `payload_on: "on"` and `payload_off: "off"`; otherwise Home Assistant shows the state as "unknown". Discovery messages are not retained: they are sent when a device connects and after `homeassistant/status` reports `online`.
 
+For RGBTW lights, a few additional topics exist only for Home Assistant (all existing friendly topics stay unchanged, e.g. for FHEM or openHAB):
+```
+tuya/<name>/brightness_state    --> 0-100, white brightness in mode "white", otherwise color brightness
+tuya/<name>/brightness_command  <-- 0-100, forwarded to white_brightness_command or color_brightness_command depending on the current mode
+tuya/<name>/color_mode_state    --> "color_temp" in mode "white", otherwise "hs" (only for lights with color temperature)
+```
+The discovery uses `brightness_state`/`brightness_command` for the brightness slider and `color_mode_state` as `color_mode_state_topic`, so Home Assistant shows the color temperature mode while the light is in white mode. `hs_state` is only published in colour/scene mode; `hsb_state`, `color_brightness_state` and `white_brightness_state` are published as before. Color temperature is still reported in mireds (`min_mireds`/`max_mireds`). The removed Home Assistant option `white_value_*` is no longer part of the discovery.
+
 ## DPS Topics
 Controlling devices directly via DPS topics requires enough knowledge of the device to know which topics accept what values.  Described below are two different methods for interfacing with DPS values, the JSON DPS topic, and the individual DPS key topics.
 
