@@ -1,0 +1,29 @@
+# Lokale Umgebung, Abhängigkeiten, Caches
+node_modules
+.npm
+.cache
+npm-debug.log*
+*.log
+
+# Zugangsdaten / Konfiguration (wird zur Laufzeit gemountet)
+config.json
+devices.conf
+devices*.conf
+new-devices.conf
+*.bak
+.env
+*.env
+
+# Repo, Editor, Doku, Container-Dateien
+.git
+.github
+.gitignore
+.vscode
+.idea
+.claude
+.DS_Store
+docs
+Dockerfile
+.dockerignore
+docker-compose.yaml
+*.md

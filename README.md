@@ -81,6 +81,58 @@ After adding or changing devices to your Tuya account the devices.conf file can 
 
 To prevent device entries from being updated by the merge script, add property "allowMerge: false" to the device definition in the devices.conf file.
 
+## Container (Podman/Docker)
+tuya-mqtt can run as a hardened container (unprivileged UID 10003, read-only root filesystem, all capabilities dropped, no exposed ports). Configuration and device keys are **not** baked into the image; `config.json` and `devices.conf` are mounted read-only at runtime.
+
+### Build and start
+```
+podman build -t localhost/tuya-mqtt:latest .
+podman compose up -d
+```
+Logs (stdout/stderr only, no log files):
+```
+podman logs -f tuya-mqtt
+```
+Stop (SIGTERM is handled, devices are disconnected cleanly):
+```
+podman compose down
+```
+The verbosity is controlled by `DEBUG` in `docker-compose.yaml` (default `tuya-mqtt:info,tuya-mqtt:error`, use `tuya-mqtt:*` for full debugging output).
+
+### Config files and permissions
+`docker-compose.yaml` mounts `./config.json` and `./devices.conf` (a symlink is resolved) read-only to `/app`. Both contain secrets (MQTT password, device keys), so keep them out of git and restrict access (e.g. `chmod 600`). The container runs as UID 10003, which must be able to read them:
+- rootful Podman/Docker: `chown 10003 config.json devices.conf` or a group-readable file with a group the container gets via `group_add`
+- rootless Podman: uncomment `userns_mode: "keep-id:uid=10003,gid=10003"` in `docker-compose.yaml`; your host user is then mapped to UID 10003 and the files stay unchanged
+
+The root filesystem is read-only; only `/tmp` is writable (tmpfs). tuya-mqtt itself does not write any files. `merge-devices.js` writes `devices.conf` and is meant to be run locally, not in the container.
+
+Device hostnames in `devices.conf` are resolved with the host's DNS servers (and, with Podman, the host's `/etc/hosts`). mDNS names (`*.local`) do not resolve in the default bridge network. Devices without an `ip` entry require UDP broadcast discovery, which needs `network_mode: host`.
+
+### Environment variables
+All settings from `config.json` can be overridden by environment variables (precedence: environment variable > config file > default). If `host` and `topic` are provided via environment, `config.json` is optional. Non-secret settings may go into `environment:` in `docker-compose.yaml`.
+
+| Variable | config.json key | Default |
+|---|---|---|
+| `TUYA_MQTT_CONFIG` | – (path to config file) | `config.json` next to `tuya-mqtt.js` |
+| `TUYA_MQTT_DEVICES` | – (path to devices file) | `./devices.conf` (relative to working directory) |
+| `TUYA_MQTT_HOST` | `host` | required |
+| `TUYA_MQTT_PORT` | `port` | `1883` |
+| `TUYA_MQTT_TOPIC` | `topic` | required |
+| `TUYA_MQTT_USER` | `mqtt_user` | – |
+| `TUYA_MQTT_PASS` | `mqtt_pass` | – |
+| `TUYA_MQTT_QOS` | `qos` | `1` |
+| `TUYA_MQTT_RETAIN` | `retain` (`true`/`false`) | `false` |
+| `DEBUG` | – | `tuya-mqtt:info,tuya-mqtt:error` (image) |
+
+Credentials should stay in the mounted `config.json`: environment variables are visible via `podman inspect`.
+
+### Autostart
+`restart: always` is sufficient with rootful Podman. With rootless Podman additionally enable lingering and the restart service for your user:
+```
+loginctl enable-linger $USER
+systemctl --user enable --now podman-restart.service
+```
+
 ### Usage Overview
 Tuya devices work by mapping device functions to various values stored in data points (referred to as DPS values) which are referenced via an index number, referred to as the DPS key.  For example, a simple on/off switch may have a single DPS value, stored in DPS kep 1 (DPS1).  This value is likely to have a setting of true/false representing the on/off state of the device.  The device state can be read via DPS1, and, for values that can be changed (some DPS values are read-only), sending true/false to DPS1 will turn the device on/off.  A simple dimmer might have the same DPS1 value, but an additional DPS2 value from 1-255 representing the state of the dimmer.  More complex devices use more DPS keys with various values representing the states and control functions of the device.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 const fs = require('fs')
+const path = require('path')
 const mqtt = require('mqtt')
 const json5 = require('json5')
 const debug = require('debug')('tuya-mqtt:info')
@@ -75,11 +76,40 @@ const main = async() => {
     let configDevices
     let mqttClient
 
-    try {
-        CONFIG = require('./config')
-    } catch (e) {
-        console.error('Configuration file not found!')
-        debugError(e)
+    // Config file is optional if all required settings come from environment
+    // variables. Precedence: environment variable > config file > default.
+    const configFile = process.env.TUYA_MQTT_CONFIG
+        ? path.resolve(process.env.TUYA_MQTT_CONFIG)
+        : path.join(__dirname, 'config.json')
+    if (fs.existsSync(configFile)) {
+        try {
+            CONFIG = require(configFile)
+        } catch (e) {
+            console.error('Unable to read configuration file '+configFile+'!')
+            debugError(e)
+            process.exit(1)
+        }
+    } else {
+        CONFIG = {}
+    }
+
+    const envConfig = {
+        host: process.env.TUYA_MQTT_HOST,
+        port: process.env.TUYA_MQTT_PORT && Number(process.env.TUYA_MQTT_PORT),
+        topic: process.env.TUYA_MQTT_TOPIC,
+        mqtt_user: process.env.TUYA_MQTT_USER,
+        mqtt_pass: process.env.TUYA_MQTT_PASS,
+        qos: process.env.TUYA_MQTT_QOS && Number(process.env.TUYA_MQTT_QOS),
+        retain: process.env.TUYA_MQTT_RETAIN && process.env.TUYA_MQTT_RETAIN === 'true'
+    }
+    for (const [key, value] of Object.entries(envConfig)) {
+        if (value !== undefined && value !== '') CONFIG[key] = value
+    }
+
+    const missing = ['host', 'topic'].filter(key => !CONFIG[key])
+    if (missing.length) {
+        console.error('Configuration file not found or incomplete! Missing setting(s): '+missing.join(', ')+
+            ' (set in '+configFile+' or via '+missing.map(key => 'TUYA_MQTT_'+key.toUpperCase()).join(', ')+')')
         process.exit(1)
     }
 
@@ -91,7 +121,7 @@ const main = async() => {
     }
 
     try {
-        configDevices = fs.readFileSync('./devices.conf', 'utf8')
+        configDevices = fs.readFileSync(process.env.TUYA_MQTT_DEVICES || './devices.conf', 'utf8')
         configDevices = json5.parse(configDevices)
     } catch (e) {
         console.error('Devices file not found!')

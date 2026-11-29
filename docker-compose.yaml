@@ -1,0 +1,42 @@
+services:
+  tuya-mqtt:
+    # Image vorher bauen:  podman build -t localhost/tuya-mqtt:latest .
+    image: localhost/tuya-mqtt:latest
+    pull_policy: never           # lokales Image nutzen, nicht aus Registry ziehen
+    container_name: tuya-mqtt
+    restart: always
+    # Kein init nötig: node läuft als PID 1 und behandelt SIGTERM selbst.
+
+    # Härtung
+    user: "10003:10003"
+    read_only: true              # Root-Dateisystem schreibgeschützt
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Ein Node-Prozess mit wenigen libuv-Threads, Bedarf ca. 15 PIDs
+    pids_limit: 50
+    # Node-Heap ist im Image auf 128 MB begrenzt (NODE_OPTIONS), Prozess braucht real ~60–80 MB
+    mem_limit: 192m
+    # Nur MQTT- und Geräte-Events, kaum CPU-Last
+    cpus: 0.25
+
+    # Rootless Podman: Host-User auf UID 10003 im Container abbilden, damit die
+    # Config-Dateien (Rechte 600/640 des Host-Users) lesbar sind, ohne sie zu ändern.
+    # userns_mode: "keep-id:uid=10003,gid=10003"
+
+    # Nicht geheime Einstellungen (überschreiben config.json):
+    environment:
+      DEBUG: "tuya-mqtt:info,tuya-mqtt:error"
+    #   TUYA_MQTT_HOST: mqtt.example.lan
+    #   TUYA_MQTT_PORT: "1883"
+    #   TUYA_MQTT_TOPIC: tuya/
+
+    volumes:
+      # Zugangsdaten/Config nur lesend; Dateien müssen für UID 10003 lesbar sein
+      - ./config.json:/app/config.json:ro
+      - ./devices.conf:/app/devices.conf:ro
+
+    # keine ports: (nur ausgehende Verbindungen), kein privileged, keinen Podman-Socket mounten
