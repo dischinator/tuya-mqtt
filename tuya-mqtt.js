@@ -36,7 +36,8 @@ function getDevice(configDevice, mqttClient) {
     const deviceInfo = {
         configDevice: configDevice,
         mqttClient: mqttClient,
-        topic: CONFIG.topic
+        topic: CONFIG.topic,
+        retain: CONFIG.retain   // wird nur für reine HA-Topics genutzt (RGBTW-Leuchten)
     }
     switch (configDevice.type) {
         case 'SimpleSwitch':
@@ -53,6 +54,12 @@ function getDevice(configDevice, mqttClient) {
 }
 
 function initDevices(configDevices, mqttClient) {
+    // 'connect' kommt auch nach jedem Reconnect zum Broker: Geräte nur einmal anlegen,
+    // sonst gäbe es jedes Gerät (inkl. Tuya-Verbindung) mehrfach
+    if (tuyaDevices.length) {
+        debug('Reconnected to MQTT server, devices already initialized')
+        return
+    }
     for (let configDevice of configDevices) {
         const newDevice = getDevice(configDevice, mqttClient)
         tuyaDevices.push(newDevice)

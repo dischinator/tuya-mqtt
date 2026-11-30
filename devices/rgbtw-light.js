@@ -1,9 +1,22 @@
 const TuyaDevice = require('./tuya-device')
 const debug = require('debug')('tuya-mqtt:device-detect')
 const debugDiscovery = require('debug')('tuya-mqtt:discovery')
+const debugCommand = require('debug')('tuya-mqtt:command')
+const debugState = require('debug')('tuya-mqtt:state')
 const utils = require('../lib/utils')
 
+// Wartezeit nach dem Start, bevor eine noch nicht verbundene Leuchte in HA als 'aus' gemeldet wird
+const STARTUP_OFFLINE_DELAY = 10
+
 class RGBTWLight extends TuyaDevice {
+    constructor(deviceInfo) {
+        super(deviceInfo)
+        // Retain (CONFIG.retain) nur für die reinen HA-Topics ha_state, brightness_state und
+        // color_mode_state; alle übrigen Topics (auch für FHEM) bleiben ohne Retain
+        this.haRetain = !!deviceInfo.retain
+        this.publishStartupOfflineState()
+    }
+
     async init() {
         // If no manual config try to detect device settings
         if (!this.config.dpsPower) { 
@@ -11,22 +24,39 @@ class RGBTWLight extends TuyaDevice {
         }
 
         // If detection failed and no manual config return without initializing
-        if (!this.config.dpsPower && (!!this.guess || !this.guess.dpsPower)) {
+        if (!this.configureLight()) {
             debug('Automatic discovery of Tuya bulb settings failed and no manual configuration') 
             return
-        }     
+        }
+
+        // Send home assistant discovery data and give it a second before sending state updates
+        this.initDiscovery()
+        await utils.sleep(1)
+
+        // Get initial states and start publishing topics
+        this.getStates()
+    }
+
+    // Gerätespezifische Werte aus devices.conf bzw. der automatischen Erkennung übernehmen
+    // und die Friendly Topics aufbauen. Liefert false, wenn dpsPower weder konfiguriert
+    // noch erkannt ist (die Erkennung braucht ein verbundenes Gerät).
+    configureLight() {
+        const guess = this.guess || {}
+        if (!this.config.dpsPower && !guess.dpsPower) {
+            return false
+        }
 
         // Set device specific variables
-        this.config.dpsPower = this.config.dpsPower ? this.config.dpsPower : this.guess.dpsPower
-        this.config.dpsMode = this.config.dpsMode ? this.config.dpsMode : this.guess.dpsMode
-        this.config.dpsWhiteValue = this.config.dpsWhiteValue ? this.config.dpsWhiteValue : this.guess.dpsWhiteValue
-        this.config.whiteValueScale = this.config.whiteValueScale ? this.config.whiteValueScale : this.guess.whiteValueScale
-        this.config.dpsColorTemp = this.config.dpsColorTemp ? this.config.dpsColorTemp : this.guess.dpsColorTemp
+        this.config.dpsPower = this.config.dpsPower ? this.config.dpsPower : guess.dpsPower
+        this.config.dpsMode = this.config.dpsMode ? this.config.dpsMode : guess.dpsMode
+        this.config.dpsWhiteValue = this.config.dpsWhiteValue ? this.config.dpsWhiteValue : guess.dpsWhiteValue
+        this.config.whiteValueScale = this.config.whiteValueScale ? this.config.whiteValueScale : guess.whiteValueScale
+        this.config.dpsColorTemp = this.config.dpsColorTemp ? this.config.dpsColorTemp : guess.dpsColorTemp
         this.config.minColorTemp = this.config.minColorTemp ? this.config.minColorTemp : 154 // ~6500K
         this.config.maxColorTemp = this.config.maxColorTemp ? this.config.maxColorTemp : 400 // ~2500K
-        this.config.colorTempScale = this.config.colorTempScale ? this.config.colorTempScale : this.guess.colorTempScale
-        this.config.dpsColor = this.config.dpsColor ? this.config.dpsColor : this.guess.dpsColor
-        this.config.colorType = this.config.colorType ? this.config.colorType : this.guess.colorType
+        this.config.colorTempScale = this.config.colorTempScale ? this.config.colorTempScale : guess.colorTempScale
+        this.config.dpsColor = this.config.dpsColor ? this.config.dpsColor : guess.dpsColor
+        this.config.colorType = this.config.colorType ? this.config.colorType : guess.colorType
 
         this.deviceData.mdl = 'RGBTW Light'
         this.isRgbtwLight = true
@@ -97,12 +127,7 @@ class RGBTWLight extends TuyaDevice {
             }
         }
 
-        // Send home assistant discovery data and give it a second before sending state updates
-        this.initDiscovery()
-        await utils.sleep(1)
-
-        // Get initial states and start publishing topics
-        this.getStates()
+        return true
     }
 
     initDiscovery() {
@@ -111,7 +136,8 @@ class RGBTWLight extends TuyaDevice {
         const discoveryData = {
             // name: (this.config.name) ? this.config.name : this.config.id,
             name: null,   // Entity übernimmt den Gerätenamen (device.name), keine Doppelung
-            state_topic: this.baseTopic+'state',
+            // ha_state statt state: stromlose Leuchte = 'off' (state/status bleiben für FHEM unverändert)
+            state_topic: this.baseTopic+'ha_state',
             command_topic: this.baseTopic+'command',
             payload_on: 'on',
             payload_off: 'off',
@@ -121,7 +147,8 @@ class RGBTWLight extends TuyaDevice {
             brightness_scale: 100,
             hs_state_topic: this.baseTopic+'hs_state',
             hs_command_topic: this.baseTopic+'hs_command',
-            availability_topic: this.baseTopic+'status',
+            // Nicht verfügbar nur, wenn der Proxy selbst weg ist (LWT, retained)
+            availability_topic: this.topic+'proxy/LWT',
             payload_available: 'online',
             payload_not_available: 'offline',
             unique_id: this.config.id,
@@ -141,6 +168,108 @@ class RGBTWLight extends TuyaDevice {
         debugDiscovery('Home Assistant config topic: '+configTopic)
         debugDiscovery(discoveryData)
         this.publishMqtt(configTopic, JSON.stringify(discoveryData))
+
+        // Diagnose-Sensor "Strom": zeigt, ob die Leuchte erreichbar (bestromt) ist
+        const powerConfigTopic = 'homeassistant/binary_sensor/'+this.config.id+'_power/config'
+        const powerDiscoveryData = {
+            name: 'Strom',
+            unique_id: this.config.id+'_power',
+            device_class: 'power',
+            entity_category: 'diagnostic',
+            state_topic: this.baseTopic+'status',
+            payload_on: 'online',
+            payload_off: 'offline',
+            availability_topic: this.topic+'proxy/LWT',
+            payload_available: 'online',
+            payload_not_available: 'offline',
+            device: this.deviceData
+        }
+        debugDiscovery('Home Assistant config topic: '+powerConfigTopic)
+        debugDiscovery(powerDiscoveryData)
+        this.publishMqtt(powerConfigTopic, JSON.stringify(powerDiscoveryData))
+    }
+
+    // ---- Home Assistant: ha_state ------------------------------------------------------
+    // ha_state entspricht state, solange die Leuchte verbunden ist, und ist 'off', wenn sie
+    // nicht erreichbar ist (z. B. per Wandschalter stromlos). Verfügbarkeit in HA kommt
+    // über das Proxy-LWT, state und status bleiben für FHEM unverändert.
+
+    // Reine HA-Topics, retained gemäß CONFIG.retain
+    publishHaTopic(topic, message) {
+        debugState(this.baseTopic+topic, message)
+        this.mqttClient.publish(this.baseTopic+topic, message, { qos: 1, retain: this.haRetain })
+    }
+
+    publishHaState(state) {
+        this.publishHaTopic('ha_state', state)
+    }
+
+    // Beim Start: noch nicht verbundene Leuchte einmal mit Discovery, ha_state 'off' und
+    // status 'offline' (für den Sensor "Strom") melden, damit HA nicht auf "unbekannt" steht.
+    // Sobald die Leuchte verbunden ist, sendet tuya-device.js wie bisher status 'online'.
+    async publishStartupOfflineState() {
+        await utils.sleep(STARTUP_OFFLINE_DELAY)
+        await this.publishOfflineState(true)
+    }
+
+    // Discovery + ha_state 'off' für eine nicht verbundene Leuchte (Discovery nur möglich,
+    // wenn dpsPower usw. in devices.conf stehen oder schon einmal erkannt wurden)
+    async publishOfflineState(publishStatus) {
+        if (this.available) return
+        if (!this.configureLight()) {
+            debugDiscovery('Device '+this.options.id+' not connected and no dpsPower configured, discovery is sent after first connect')
+            return
+        }
+        this.initDiscovery()
+        await utils.sleep(1)
+        if (!this.available) {
+            if (publishStatus) {
+                this.publishMqtt(this.baseTopic+'status', 'offline')
+            }
+            this.publishHaState('off')
+        }
+    }
+
+    // Trennung einer verbundenen Leuchte → sofort 'off'
+    onAvailabilityChange(available, previous) {
+        if (!available && previous === true && this.config.dpsPower) {
+            this.publishHaState('off')
+        }
+    }
+
+    // homeassistant/status online: bisheriges Verhalten (status, init) unverändert,
+    // zusätzlich für getrennte Leuchten Discovery + ha_state 'off'
+    async republish() {
+        await super.republish()
+        if (!this.available) {
+            await this.publishOfflineState()
+        }
+    }
+
+    // ---- Befehle an getrennte Leuchten verwerfen ---------------------------------------
+    isReachable() {
+        return !!this.available && this.device.isConnected()
+    }
+
+    ignoreCommandIfOffline(command) {
+        if (this.isReachable()) return false
+        debugCommand('Device '+this.options.id+' is not connected, ignoring command: '+command)
+        return true
+    }
+
+    processCommand(message, commandTopic) {
+        if (this.ignoreCommandIfOffline(commandTopic+' '+message)) return
+        super.processCommand(message, commandTopic)
+    }
+
+    processDpsCommand(message) {
+        if (this.ignoreCommandIfOffline('dps '+message)) return
+        super.processDpsCommand(message)
+    }
+
+    processDpsKeyCommand(message, dpsKey) {
+        if (this.ignoreCommandIfOffline('dps/'+dpsKey+' '+message)) return
+        super.processDpsKeyCommand(message, dpsKey)
     }
 
     // ---- Home Assistant: modusabhängige Topics -------------------------------------------
@@ -193,8 +322,17 @@ class RGBTWLight extends TuyaDevice {
         const modeUpdated = this.isDpsUpdated(this.config.dpsMode)
         const whiteUpdated = this.isDpsUpdated(this.config.dpsWhiteValue)
         const colorUpdated = this.isDpsUpdated(this.config.dpsColor)
+        const powerUpdated = this.isDpsUpdated(this.config.dpsPower)
 
         super.publishTopics()
+
+        // ha_state bei jeder state-Änderung mitsenden (nur bei verbundener Leuchte)
+        if (powerUpdated && this.available) {
+            const state = this.getTopicState(this.deviceTopics.state, this.dps[this.config.dpsPower].val)
+            if (state) {
+                this.publishHaState(state)
+            }
+        }
 
         const white = this.isWhiteMode()
 
@@ -205,14 +343,14 @@ class RGBTWLight extends TuyaDevice {
             if (dps && dps.hasOwnProperty('val')) {
                 const state = this.getTopicState(deviceTopic, dps.val)
                 if (state) {
-                    this.publishMqtt(this.baseTopic+'brightness_state', state, true)
+                    this.publishHaTopic('brightness_state', state)
                 }
             }
         }
 
         // color_mode_state nach den übrigen Topics senden, damit er das Letzte ist, was HA sieht
         if (this.config.dpsColorTemp && modeUpdated) {
-            this.publishMqtt(this.baseTopic+'color_mode_state', white ? 'color_temp' : 'hs', true)
+            this.publishHaTopic('color_mode_state', white ? 'color_temp' : 'hs')
         }
     }
 

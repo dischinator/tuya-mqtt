@@ -98,6 +98,7 @@ class TuyaDevice {
             if (this.device.isConnected()) {
                 debug('Connected to device ' + this.toString())
                 this.heartbeatsMissed = 0
+                this.setAvailable(true)
                 this.publishMqtt(this.baseTopic+'status', 'online')
                 this.init()
             }
@@ -107,6 +108,7 @@ class TuyaDevice {
         this.device.on('disconnected', async () => {
             this.connected = false
             this.publishMqtt(this.baseTopic+'status', 'offline')
+            this.setAvailable(false)
             debug('Disconnected from device ' + this.toString())
             await utils.sleep(5)
             this.reconnect()
@@ -640,10 +642,12 @@ class TuyaDevice {
             // Attempt connection to device
             this.device.connect().catch((error) => {
                 debugError(error.message)
+                this.setAvailable(false)
                 this.reconnect()
             })
         }).catch(async (error) => {
             debugError(error.message)
+            this.setAvailable(false)
             debugError('Will attempt to find device again in 60 seconds')
             await utils.sleep(60)
             this.connectDevice()
@@ -669,12 +673,27 @@ class TuyaDevice {
         this.init()
     }
     
+    // Track whether the device is really reachable (connected and responding).
+    // Unlike this.connected (also false while getStates() is syncing) this flag only
+    // changes on connect/disconnect. Device classes can react via onAvailabilityChange().
+    setAvailable(available) {
+        const previous = this.available
+        this.available = available
+        if (previous !== available) {
+            this.onAvailabilityChange(available, previous)
+        }
+    }
+
+    // Hook for device classes, nothing to do by default
+    onAvailabilityChange(available, previous) {}
+
     // Simple function to monitor heartbeats to determine if 
     monitorHeartbeat() {
         setInterval(async () => {
             if (this.connected) {
                 if (this.heartbeatsMissed > 3) {
                     debugError('Device id '+this.options.id+' not responding to heartbeats...disconnecting')
+                    this.setAvailable(false)
                     this.device.disconnect()
                     await utils.sleep(1)
                     this.connectDevice()

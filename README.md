@@ -135,7 +135,7 @@ All settings from `config.json` can be overridden by environment variables (prec
 | `TUYA_MQTT_USER` | `mqtt_user` | – |
 | `TUYA_MQTT_PASS` | `mqtt_pass` | – |
 | `TUYA_MQTT_QOS` | `qos` | `1` |
-| `TUYA_MQTT_RETAIN` | `retain` (`true`/`false`) | `false` |
+| `TUYA_MQTT_RETAIN` | `retain` (`true`/`false`), only used for the Home Assistant topics of RGBTW lights (`ha_state`, `brightness_state`, `color_mode_state`) | `false` |
 | `TUYA_MQTT_PROTOCOL` | `mqtt_protocol` (`mqtt`/`mqtts`) | `mqtt` |
 | `TUYA_MQTT_CA` | `mqtt_ca` (path to CA file, PEM) | Node's built-in CAs |
 | `TUYA_MQTT_REJECT_UNAUTHORIZED` | `mqtt_reject_unauthorized` (`true`/`false`) | `true` |
@@ -195,6 +195,22 @@ tuya/<name>/brightness_command  <-- 0-100, forwarded to white_brightness_command
 tuya/<name>/color_mode_state    --> "color_temp" in mode "white", otherwise "hs" (only for lights with color temperature)
 ```
 The discovery uses `brightness_state`/`brightness_command` for the brightness slider and `color_mode_state` as `color_mode_state_topic`, so Home Assistant shows the color temperature mode while the light is in white mode. `hs_state` is only published in colour/scene mode; `hsb_state`, `color_brightness_state` and `white_brightness_state` are published as before. Color temperature is still reported in mireds (`min_mireds`/`max_mireds`). The removed Home Assistant option `white_value_*` is no longer part of the discovery.
+
+RGBTW lights are often cut off from power by a wall switch. To show such a light as "off" in Home Assistant instead of "unavailable", the light discovery uses its own state topic and the proxy's availability:
+```
+tuya/<name>/ha_state  --> on/off, same value as state while the light is connected, "off" while it is not reachable
+tuya/proxy/LWT        --> online/offline (retained last will of tuya-mqtt)
+```
+- `state_topic` is `tuya/<name>/ha_state`. It is sent together with every `state` update while the light is connected, and `off` is sent immediately when the connection is lost (disconnect, missed heartbeats).
+- `availability_topic` is `tuya/proxy/LWT`, so Home Assistant shows "unavailable" only if tuya-mqtt itself is gone.
+- `ha_state`, `brightness_state` and `color_mode_state` are only read by Home Assistant and are published retained if `retain` is `true` in `config.json` (`TUYA_MQTT_RETAIN`), so Home Assistant gets them immediately after its own restart. All other topics stay non-retained.
+- On startup, tuya-mqtt waits 10 seconds and then sends the discovery, `status offline` and `ha_state off` for every light that is not yet connected (`status online` follows as usual once the light connects); the same happens for disconnected lights after `homeassistant/status` reports `online`. This requires `dpsPower` and the other DPS values to be configured in `devices.conf`, because the automatic detection needs a connected light. Without them, the discovery is sent after the first connect.
+- Commands for a light that is not connected are ignored (debug log only), `ha_state` stays `off`.
+- Additionally, a diagnostic binary sensor "Strom" (`homeassistant/binary_sensor/<id>_power/config`, `device_class: power`) shows whether the light is powered, based on `tuya/<name>/status` (`online`/`offline`).
+
+`state`, `status` and all other topics are unchanged (e.g. for FHEM), except that `status offline` is now also sent on startup for RGBTW lights that are not reachable.
+
+Devices are created only once, on the first connection to the MQTT broker. After a reconnect to the broker, tuya-mqtt only publishes `proxy/LWT online` again and keeps the existing device connections.
 
 ## DPS Topics
 Controlling devices directly via DPS topics requires enough knowledge of the device to know which topics accept what values.  Described below are two different methods for interfacing with DPS values, the JSON DPS topic, and the individual DPS key topics.
