@@ -11,6 +11,7 @@ class TuyaDevice {
         this.config = deviceInfo.configDevice
         this.mqttClient = deviceInfo.mqttClient
         this.topic = deviceInfo.topic
+        this.qos = (deviceInfo.qos === undefined) ? 1 : deviceInfo.qos
 
         // Build TuyAPI device options from device config info
         this.options = {
@@ -100,7 +101,7 @@ class TuyaDevice {
                 this.heartbeatsMissed = 0
                 this.setAvailable(true)
                 this.publishMqtt(this.baseTopic+'status', 'online')
-                this.init()
+                this.runInit()
             }
         })
 
@@ -361,13 +362,16 @@ class TuyaDevice {
 
     // Set state based on command topic
     sendTuyaCommand(message, deviceTopic) {
+        // Friendly topics erwarten Text; JSON-Objekte gehen über das DPS-Topic
+        if (typeof message !== 'string') {
+            return false
+        }
         let command = message.toLowerCase()
         const tuyaCommand = new Object()
         tuyaCommand.dps = deviceTopic.key
         switch (deviceTopic.type) {
             case 'bool':
                 if (command === 'toggle') {
-                    debug('ztz')
                     tuyaCommand.set = !this.dps[tuyaCommand.dps].val
                 } else {
                     command = this.parseBoolCommand(command)
@@ -626,11 +630,18 @@ class TuyaDevice {
 
     set(command) {
         debug('Set device '+this.options.id+' -> '+JSON.stringify(command))
-        return new Promise((resolve, reject) => {
-            this.device.set(command).then((result) => {
-                resolve(result)
-            })
+        // Fehler (z. B. Timeout bei nicht erreichbarem Gerät) nur loggen, sonst würde die
+        // unbehandelte Rejection den ganzen Prozess beenden
+        return this.device.set(command).catch((err) => {
+            debugError('Could not set device '+this.options.id+' -> '+JSON.stringify(command)+': '+(err && err.message ? err.message : err))
         })
+    }
+
+    // init() der Geräteklassen ist async und wird nicht abgewartet: Fehler hier abfangen
+    runInit() {
+        Promise.resolve()
+            .then(() => this.init())
+            .catch((err) => debugError('Initialization of device '+this.options.id+' failed: '+(err && err.message ? err.message : err)))
     }
 
     // Search for and connect to device
@@ -670,7 +681,7 @@ class TuyaDevice {
         const status = (this.device.isConnected()) ? 'online' : 'offline'
         this.publishMqtt(this.baseTopic+'status', status)
         await utils.sleep(1)
-        this.init()
+        this.runInit()
     }
     
     // Track whether the device is really reachable (connected and responding).
@@ -709,7 +720,7 @@ class TuyaDevice {
     // Publish MQTT
     publishMqtt(topic, message, isDebug) {
         if (isDebug) { debugState(topic, message) }
-        this.mqttClient.publish(topic, message, { qos: 1 });
+        this.mqttClient.publish(topic, message, { qos: this.qos });
     }
 }
 

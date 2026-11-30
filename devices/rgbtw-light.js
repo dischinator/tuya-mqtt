@@ -3,6 +3,7 @@ const debug = require('debug')('tuya-mqtt:device-detect')
 const debugDiscovery = require('debug')('tuya-mqtt:discovery')
 const debugCommand = require('debug')('tuya-mqtt:command')
 const debugState = require('debug')('tuya-mqtt:state')
+const debugError = require('debug')('tuya-mqtt:error')
 const utils = require('../lib/utils')
 
 // Wartezeit nach dem Start, bevor eine noch nicht verbundene Leuchte in HA als 'aus' gemeldet wird
@@ -57,6 +58,7 @@ class RGBTWLight extends TuyaDevice {
         this.config.colorTempScale = this.config.colorTempScale ? this.config.colorTempScale : guess.colorTempScale
         this.config.dpsColor = this.config.dpsColor ? this.config.dpsColor : guess.dpsColor
         this.config.colorType = this.config.colorType ? this.config.colorType : guess.colorType
+        this.applyLightDefaults()
 
         this.deviceData.mdl = 'RGBTW Light'
         this.isRgbtwLight = true
@@ -130,6 +132,25 @@ class RGBTWLight extends TuyaDevice {
         return true
     }
 
+    // Fehlende Werte bei nur teilweise manueller Konfiguration (dpsPower gesetzt, dann läuft
+    // keine automatische Erkennung) mit den typischen Werten der jeweiligen DPS-Belegung
+    // ergänzen, sonst entstehen Ausdrücke wie '/(undefined/100)' und mathjs wirft Fehler
+    applyLightDefaults() {
+        const defaults = (this.config.dpsPower == 1)
+            ? { dpsMode: 2, dpsWhiteValue: 3, whiteValueScale: 255, colorTempScale: 255, dpsColor: 5, colorType: 'hsbhex' }
+            : { dpsMode: 21, dpsWhiteValue: 22, whiteValueScale: 1000, colorTempScale: 1000, dpsColor: 24, colorType: 'hsb' }
+        const applied = []
+        for (const [key, value] of Object.entries(defaults)) {
+            if (!this.config[key]) {
+                this.config[key] = value
+                applied.push(key+'='+value)
+            }
+        }
+        if (applied.length) {
+            debug('Device '+this.options.id+': missing light settings, using defaults: '+applied.join(', '))
+        }
+    }
+
     initDiscovery() {
         const configTopic = 'homeassistant/light/'+this.config.id+'/config'
 
@@ -197,7 +218,7 @@ class RGBTWLight extends TuyaDevice {
     // Reine HA-Topics, retained gemäß CONFIG.retain
     publishHaTopic(topic, message) {
         debugState(this.baseTopic+topic, message)
-        this.mqttClient.publish(this.baseTopic+topic, message, { qos: 1, retain: this.haRetain })
+        this.mqttClient.publish(this.baseTopic+topic, message, { qos: this.qos, retain: this.haRetain })
     }
 
     publishHaState(state) {
@@ -237,12 +258,18 @@ class RGBTWLight extends TuyaDevice {
         }
     }
 
-    // homeassistant/status online: bisheriges Verhalten (status, init) unverändert,
-    // zusätzlich für getrennte Leuchten Discovery + ha_state 'off'
+    // homeassistant/status online: verbundene Leuchten wie bisher (status, init),
+    // getrennte Leuchten nur Discovery + status 'offline' + ha_state 'off'. Kein init(),
+    // da getStates() sonst connected=true setzt und die Heartbeat-Überwachung eine
+    // zusätzliche Reconnect-Schleife neben der laufenden startet.
     async republish() {
-        await super.republish()
-        if (!this.available) {
-            await this.publishOfflineState()
+        if (this.available) {
+            await super.republish()
+        } else {
+            // status vorab (auch ohne Discovery, falls dpsPower noch unbekannt), nach der
+            // Discovery nochmals, damit der Sensor "Strom" ihn sicher erhält
+            this.publishMqtt(this.baseTopic+'status', 'offline')
+            await this.publishOfflineState(true)
         }
     }
 
@@ -364,6 +391,14 @@ class RGBTWLight extends TuyaDevice {
     }
 
     async guessLightInfo() {
+        try {
+            await this.detectLightInfo()
+        } catch (err) {
+            debugError('Automatic detection for device '+this.options.id+' failed: '+(err && err.message ? err.message : err))
+        }
+    }
+
+    async detectLightInfo() {
         this.guess = new Object()
         debug('Attempting to detect light capabilites and DPS values...')
         debug('Querying DPS 2 for white/color mode setting...')

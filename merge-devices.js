@@ -4,15 +4,16 @@ const json5 = require('json5');
 const utils = require('./lib/utils');
 
 // Setup Exit Handlers
-process.on('exit', processExit.bind(0));
-process.on('SIGINT', processExit.bind(0));
-process.on('SIGTERM', processExit.bind(0));
-process.on('uncaughtException', processExit.bind(1));
+process.on('SIGINT', () => processExit(0));
+process.on('SIGTERM', () => processExit(0));
+process.on('uncaughtException', (err) => {
+    console.error('Uncaught exception:', err);
+    processExit(1);
+});
 
-async function processExit(exitCode) {
-    if (exitCode || exitCode === 0)
-        console.error('Exit code: ' + exitCode)
-    process.exit();
+function processExit(exitCode) {
+    console.error('Exit code: ' + exitCode);
+    process.exit(exitCode);
 }
 
 // Main code function
@@ -84,11 +85,11 @@ const main = async() => {
         
         // Update existing device
         if (configDevice.name !== configNewDevice.name) {
-            console.log(`Updating device name: '${configDevice.name}' to '${configNewDevice.name}' (device id: ${configDevice.key})...`);
+            console.log(`Updating device name: '${configDevice.name}' to '${configNewDevice.name}' (device id: ${configDevice.id})...`);
             configDevice.name = configNewDevice.name;
         }
         if (configDevice.key !== configNewDevice.key) {
-            console.log(`Updating device key for: '${configDevice.name}' (device id: ${configDevice.key})...`);
+            console.log(`Updating device key for: '${configDevice.name}' (device id: ${configDevice.id})...`);
             configDevice.key = configNewDevice.key;
         }
     }

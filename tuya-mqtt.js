@@ -16,19 +16,30 @@ var CONFIG = undefined
 var tuyaDevices = new Array()
 
 // Setup Exit Handlers
-process.on('exit', processExit.bind(0))
-process.on('SIGINT', processExit.bind(0))
-process.on('SIGTERM', processExit.bind(0))
-process.on('uncaughtException', processExit.bind(1))
+// (bind() setzt nur 'this', nicht das Argument, daher eigene Handler mit Exit-Code)
+process.on('exit', disconnectDevices)
+process.on('SIGINT', () => processExit(0))
+process.on('SIGTERM', () => processExit(0))
+process.on('uncaughtException', (err) => {
+    console.error('Uncaught exception:', err)
+    processExit(1)
+})
 
-// Disconnect from and publish offline status for all devices on exit
-async function processExit(exitCode) {
+let devicesDisconnected = false
+function disconnectDevices() {
+    if (devicesDisconnected) return
+    devicesDisconnected = true
     for (let tuyaDevice of tuyaDevices) {
         tuyaDevice.device.disconnect()
     }
-    if (exitCode || exitCode === 0) debug('Exit code: '+exitCode)
+}
+
+// Disconnect from and publish offline status for all devices on exit
+async function processExit(exitCode) {
+    disconnectDevices()
+    debug('Exit code: '+exitCode)
     await utils.sleep(1)
-    process.exit()
+    process.exit(exitCode)
 }
 
 // Get new deivce based on configured type
@@ -37,6 +48,7 @@ function getDevice(configDevice, mqttClient) {
         configDevice: configDevice,
         mqttClient: mqttClient,
         topic: CONFIG.topic,
+        qos: CONFIG.qos,
         retain: CONFIG.retain   // wird nur für reine HA-Topics genutzt (RGBTW-Leuchten)
     }
     switch (configDevice.type) {
@@ -124,9 +136,18 @@ const main = async() => {
         process.exit(1)
     }
 
+    // Basis-Topic immer mit abschließendem '/', Geräte-Topics werden direkt angehängt
+    if (!CONFIG.topic.endsWith('/')) {
+        CONFIG.topic += '/'
+    }
+
     if (typeof CONFIG.qos == 'undefined') {
         CONFIG.qos = 1
+    } else if (![0, 1, 2].includes(Number(CONFIG.qos))) {
+        console.error('Invalid qos "'+CONFIG.qos+'" (allowed: 0, 1, 2), using 1')
+        CONFIG.qos = 1
     }
+    CONFIG.qos = Number(CONFIG.qos)
     if (typeof CONFIG.retain == 'undefined') {
         CONFIG.retain = false
     }
@@ -173,7 +194,7 @@ const main = async() => {
         will: {
           topic: CONFIG.topic + 'proxy/LWT',
           payload: 'offline',
-          qos: 1,
+          qos: CONFIG.qos,
           retain: true
         }
     })
@@ -184,7 +205,7 @@ const main = async() => {
         mqttClient.subscribe(topic)
         mqttClient.subscribe('homeassistant/status')
         mqttClient.subscribe('hass/status')
-        mqttClient.publish(CONFIG.topic + 'proxy/LWT', 'online', { qos: 1, retain: true });
+        mqttClient.publish(CONFIG.topic + 'proxy/LWT', 'online', { qos: CONFIG.qos, retain: true });
         initDevices(configDevices, mqttClient)
     })
 
@@ -203,17 +224,20 @@ const main = async() => {
     mqttClient.on('message', function (topic, message) {
         try {
             message = message.toString()
-            const splitTopic = topic.split('/')
-            const topicLength = splitTopic.length
-            const commandTopic = splitTopic[topicLength - 1]
-            const deviceTopicLevel = splitTopic[1]
-
             if (topic === 'homeassistant/status' || topic === 'hass/status' ) {
                 debug('Home Assistant state topic '+topic+' received message: '+message)
                 if (message === 'online') {
                     republishDevices()
                 }
-            } else if (commandTopic.includes('command')) {
+            } else if (topic.startsWith(CONFIG.topic)) {
+                // Basis-Topic (auch mehrstufig, z. B. 'home/tuya/') abschneiden, Rest:
+                // <gerät>/<command> | <gerät>/dps/command | <gerät>/dps/<key>/command
+                const splitTopic = topic.slice(CONFIG.topic.length).split('/')
+                const topicLength = splitTopic.length
+                const commandTopic = splitTopic[topicLength - 1]
+                const deviceTopicLevel = splitTopic[0]
+                if (!commandTopic.includes('command')) return
+
                 // If it looks like a valid command topic try to process it
                 debugCommand('Received MQTT message -> ', JSON.stringify({
                     topic: topic,
@@ -222,14 +246,18 @@ const main = async() => {
 
                 // Use device topic level to find matching device
                 const device = tuyaDevices.find(d => d.options.name === deviceTopicLevel || d.options.id === deviceTopicLevel)
+                if (!device) {
+                    debugCommand('No device found for topic '+topic)
+                    return
+                }
                 switch (topicLength) {
-                    case 3:
+                    case 2:
                         device.processCommand(message, commandTopic)
                         break;
-                    case 4:
+                    case 3:
                         device.processDpsCommand(message)
                         break;
-                    case 5:
+                    case 4:
                         const dpsKey = splitTopic[topicLength-2]
                         device.processDpsKeyCommand(message, dpsKey)
                         break;
