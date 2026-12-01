@@ -253,6 +253,7 @@ class TuyaDevice {
                 break;
             case 'hsb':
             case 'hsbhex':
+            case 'rgbToHsb':
                 // Return comma separate array of component values for specific topic
                 state = new Array()
                 const components = deviceTopic.components.split(',')
@@ -395,20 +396,23 @@ class TuyaDevice {
                 tuyaCommand.set = this.parseNumberCommand(command, deviceTopic)
                 break;
             case 'rgbToHsb':
-                debug('command rgb', command)
-                command = this.rgbToHsb(command)
-                debug('converted to hsb', command)
-
-                this.updateCommandColor(command, deviceTopic.components)
-                tuyaCommand.set = this.parseTuyaHsbColor()
+                // Tuya-Format wie 'hsb'; RGB-Hex nur auf hsb_command umrechnen,
+                // hs_command ("H,S") und color_brightness_command ("B") wie bei 'hsb'
+                if (deviceTopic.components === 'h,s,b' && /^#?[0-9a-f]{6}$/.test(command)) {
+                    debug('command rgb', command)
+                    command = this.rgbToHsb(command)
+                    debug('converted to hsb', command)
+                }
+                tuyaCommand.set = this.updateCommandColor(command, deviceTopic.components)
+                    ? this.parseTuyaHsbColor() : '!!!INVALID!!!'
                 break;
             case 'hsb':
-                this.updateCommandColor(command, deviceTopic.components)
-                tuyaCommand.set = this.parseTuyaHsbColor()
+                tuyaCommand.set = this.updateCommandColor(command, deviceTopic.components)
+                    ? this.parseTuyaHsbColor() : '!!!INVALID!!!'
                 break;
             case 'hsbhex':
-                this.updateCommandColor(command, deviceTopic.components)
-                tuyaCommand.set = this.parseTuyaHsbHexColor()
+                tuyaCommand.set = this.updateCommandColor(command, deviceTopic.components)
+                    ? this.parseTuyaHsbHexColor() : '!!!INVALID!!!'
                 break;
             default:
                 // If type is not one of the above just use the raw string as is
@@ -539,13 +543,19 @@ class TuyaDevice {
     // Caches color updates when HSB components have separate device topics
     // cmdColor property always contains the desired HSB color state based on received 
     // command topic messages vs actual device color state, which may be pending
+    // Returns false (cmdColor unchanged) if the value does not match the topic components
     updateCommandColor(value, components) {
-        // Update any HSB component with a changed value
         components = components.split(',')
-        const values = value.split(',')
-        for (let i in components) {
-            this.cmdColor[components[i]] = Math.round(values[i])
+        const values = value.split(',').map(v => v.trim() === '' ? NaN : Math.round(Number(v)))
+        if (values.length !== components.length || values.some(v => !Number.isFinite(v))) {
+            debugError('Received invalid color value "'+value+'" for components '+components.join(','))
+            return false
         }
+        // Update any HSB component with a changed value
+        for (let i in components) {
+            this.cmdColor[components[i]] = values[i]
+        }
+        return true
     }
 
     // Returns Tuya HSB format value from current cmdColor HSB values

@@ -103,7 +103,7 @@ Manual configuration options:
 | maxColorTemp | Max color temperature in Mireds | 400 (~2500K) |
 | colorTempScale | Color temperature DPS key scale | Auto Detect (255, 1000) |
 | dpsColor | DPS key for HSB color values | Auto Detect (5,24) |
-| colorType | Tuya color format for color DPS key | Auto Detect (hsb, hsbhex) |
+| colorType | Tuya color format for color DPS key | Auto Detect (hsb, hsbhex), or rgbToHsb (like hsb, but hsb_command additionally accepts RGB hex such as #FF8800) |
 
 To use the manual configuration options simply add them to device.conf file after defining the device type like the following example:
 ```
