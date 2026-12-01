@@ -48,6 +48,14 @@ class TuyaDevice {
         this.heartbeatsMissed = 0
         this.reconnecting = false
 
+        // Wartezeit vor einem erneuten Verbindungsversuch (Sekunden, per devices.conf
+        // reconnectDelay änderbar, mindestens 2, da der 'error'-Handler nach 1 s ebenfalls
+        // reconnect() aufruft und sonst parallele Verbindungsversuche entstehen) und
+        // Prüfpause nach 'connected' (ms). Geräteklassen können die Standardwerte im
+        // Konstruktor ändern (wirkt ab dem ersten Reconnect).
+        this.reconnectDelay = (this.config.reconnectDelay > 0) ? Math.max(2, this.config.reconnectDelay) : 5
+        this.connectCheckDelay = 1000
+
         // Build the MQTT topic for this device (friendly name or device id)
         if (this.options.name) {
             this.baseTopic = this.topic + this.options.name + '/'
@@ -94,8 +102,8 @@ class TuyaDevice {
         // On connect perform device specific init
         this.device.on('connected', async () => {
             // Sometimes TuyAPI reports connection even on socket error
-            // Wait one second to check if device is really connected before initializing
-            await utils.sleep(1)
+            // Wait a moment to check if device is really connected before initializing
+            await utils.msSleep(this.connectCheckDelay)
             if (this.device.isConnected()) {
                 debug('Connected to device ' + this.toString())
                 this.heartbeatsMissed = 0
@@ -111,7 +119,7 @@ class TuyaDevice {
             this.publishMqtt(this.baseTopic+'status', 'offline')
             this.setAvailable(false)
             debug('Disconnected from device ' + this.toString())
-            await utils.sleep(5)
+            await utils.sleep(this.reconnectDelay)
             this.reconnect()
         })
 
@@ -665,12 +673,12 @@ class TuyaDevice {
         })
     }
 
-    // Retry connection every 10 seconds if unable to connect
+    // Retry connection after reconnectDelay seconds if unable to connect
     async reconnect() {
         if (!this.reconnecting) {
             this.reconnecting = true
-            debugError('Error connecting to device id '+this.options.id+'...retry in 5 seconds.')
-            await utils.sleep(5)
+            debugError('Error connecting to device id '+this.options.id+'...retry in '+this.reconnectDelay+' seconds.')
+            await utils.sleep(this.reconnectDelay)
             this.connectDevice()
             this.reconnecting = false
         }

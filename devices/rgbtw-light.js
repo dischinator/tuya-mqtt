@@ -9,16 +9,35 @@ const utils = require('../lib/utils')
 // Wartezeit nach dem Start, bevor eine noch nicht verbundene Leuchte in HA als 'aus' gemeldet wird
 const STARTUP_OFFLINE_DELAY = 10
 
+// Schnellere Wiederverbindung nach dem Einschalten per Wandschalter (Standardwerte,
+// reconnectDelay per devices.conf änderbar)
+const RECONNECT_DELAY = 2         // Sekunden
+const CONNECT_CHECK_DELAY = 300   // ms
+
 class RGBTWLight extends TuyaDevice {
     constructor(deviceInfo) {
         super(deviceInfo)
         // Retain (CONFIG.retain) nur für die reinen HA-Topics ha_state, brightness_state und
         // color_mode_state; alle übrigen Topics (auch für FHEM) bleiben ohne Retain
         this.haRetain = !!deviceInfo.retain
+
+        // Nach Stromlosigkeit (Wandschalter) startet die Leuchte mit ihrer Standardhelligkeit:
+        // letzten Modus/Helligkeit/Farbe merken und nach dem Wiederverbinden zurücksetzen
+        // (abschaltbar per restoreOnReconnect: false in devices.conf)
+        this.restoreOnReconnect = this.config.restoreOnReconnect !== false
+        if (!(this.config.reconnectDelay > 0)) {
+            this.reconnectDelay = RECONNECT_DELAY
+        }
+        this.connectCheckDelay = CONNECT_CHECK_DELAY
+
         this.publishStartupOfflineState()
     }
 
     async init() {
+        // Zuerst den vor der Trennung gemerkten Zustand wiederherstellen, damit die Leuchte
+        // möglichst kurz mit ihrer Standardhelligkeit leuchtet
+        await this.restoreLastState()
+
         // If no manual config try to detect device settings
         if (!this.config.dpsPower) { 
             await this.guessLightInfo()
@@ -251,11 +270,55 @@ class RGBTWLight extends TuyaDevice {
         }
     }
 
-    // Trennung einer verbundenen Leuchte → sofort 'off'
+    // Trennung einer verbundenen Leuchte → Zustand merken, sofort 'off'
     onAvailabilityChange(available, previous) {
         if (!available && previous === true && this.config.dpsPower) {
+            this.saveLastState()
             this.publishHaState('off')
         }
+    }
+
+    // ---- Zustand nach Stromlosigkeit wiederherstellen ----------------------------------
+    // Beim Verbindungsverlust die zuletzt gemeldeten Rohwerte (Modus und je nach Modus
+    // Weißhelligkeit/Farbtemperatur bzw. Farbe) merken. Den Ein/Aus-Zustand nicht: wer per
+    // Wandschalter einschaltet, will Licht. Szenenmodus wird nicht wiederhergestellt.
+    saveLastState() {
+        this.lastState = undefined
+        if (!this.restoreOnReconnect) return
+
+        const value = (key) => (key && this.dps[key] && this.dps[key].hasOwnProperty('val')) ? this.dps[key].val : undefined
+        const mode = value(this.config.dpsMode)
+        let keys
+        if (mode === 'white') {
+            keys = [this.config.dpsWhiteValue, this.config.dpsColorTemp]
+        } else if (mode === 'colour') {
+            keys = [this.config.dpsColor]
+        } else {
+            return
+        }
+
+        const data = {}
+        for (const key of keys) {
+            const val = value(key)
+            if (val !== undefined && val !== null && val !== '') {
+                data[key] = val
+            }
+        }
+        if (!Object.keys(data).length) return
+
+        data[this.config.dpsMode] = mode
+        this.lastState = data
+        debugState('Device '+this.options.id+': saved state for restore after reconnect -> '+JSON.stringify(data))
+    }
+
+    // Gemerkten Zustand einmalig mit einem einzigen Set-Befehl an die Leuchte senden
+    async restoreLastState() {
+        const data = this.lastState
+        this.lastState = undefined
+        if (!data || !this.restoreOnReconnect) return
+
+        debugCommand('Device '+this.options.id+': restoring state after reconnect -> '+JSON.stringify(data))
+        await this.set({ multiple: true, data: data })
     }
 
     // homeassistant/status online: verbundene Leuchten wie bisher (status, init),
