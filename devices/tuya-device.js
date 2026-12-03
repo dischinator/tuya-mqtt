@@ -46,14 +46,23 @@ class TuyaDevice {
 
         // Missed heartbeat monitor
         this.heartbeatsMissed = 0
+        // Verbindungsversuch läuft bzw. erneuter Versuch ist geplant (es läuft nie mehr als einer)
+        this.connecting = false
         this.reconnecting = false
 
-        // Wartezeit vor einem erneuten Verbindungsversuch (Sekunden, per devices.conf
-        // reconnectDelay änderbar, mindestens 2, da der 'error'-Handler nach 1 s ebenfalls
-        // reconnect() aufruft und sonst parallele Verbindungsversuche entstehen) und
-        // Prüfpause nach 'connected' (ms). Geräteklassen können die Standardwerte im
-        // Konstruktor ändern (wirkt ab dem ersten Reconnect).
-        this.reconnectDelay = (this.config.reconnectDelay > 0) ? Math.max(2, this.config.reconnectDelay) : 5
+        // Pause vor einem erneuten Verbindungsversuch nach Timeout/nicht erreichbar oder
+        // Trennung (Sekunden, per devices.conf reconnectDelay änderbar, mindestens 0,5).
+        // Ein laufender Versuch "lauscht": Meldet sich das Gerät im Netz (ARP), geht der
+        // wartende Verbindungsaufbau sofort raus. Verloren geht nur die Zeit der Pausen.
+        this.reconnectDelay = (this.config.reconnectDelay > 0) ? Math.max(0.5, this.config.reconnectDelay) : 5
+        // Pause nach abgelehnter Verbindung (ECONNREFUSED: Gerät im Netz, Tuya-Dienst startet
+        // noch) in ms, null = wie reconnectDelay
+        this.refusedRetryDelay = null
+        // Heartbeat-Intervall von tuyapi (Sekunden, per devices.conf heartbeatInterval änderbar,
+        // mindestens 2), null = tuyapi-Standard 10 s. Ohne Antwort binnen 2 s trennt tuyapi.
+        this.heartbeatInterval = (this.config.heartbeatInterval > 0) ? Math.max(2, this.config.heartbeatInterval) : null
+        // Prüfpause nach 'connected' (ms). Geräteklassen können alle Standardwerte im
+        // Konstruktor ändern.
         this.connectCheckDelay = 1000
 
         // Build the MQTT topic for this device (friendly name or device id)
@@ -101,6 +110,12 @@ class TuyaDevice {
 
         // On connect perform device specific init
         this.device.on('connected', async () => {
+            // Heartbeat-Intervall setzen, bevor tuyapi direkt nach diesem (synchronen) Event
+            // den Ping-Timer startet. _pingPongPeriod ist intern in tuyapi 6.x, bei einem
+            // Update auf tuyapi 7 prüfen.
+            if (this.heartbeatInterval) {
+                this.device._pingPongPeriod = this.heartbeatInterval
+            }
             // Sometimes TuyAPI reports connection even on socket error
             // Wait a moment to check if device is really connected before initializing
             await utils.msSleep(this.connectCheckDelay)
@@ -119,15 +134,17 @@ class TuyaDevice {
             this.publishMqtt(this.baseTopic+'status', 'offline')
             this.setAvailable(false)
             debug('Disconnected from device ' + this.toString())
-            await utils.sleep(this.reconnectDelay)
             this.reconnect()
         })
 
-        // On connect error call reconnect
+        // Fehler während eines Verbindungsversuchs behandelt connectDevice() selbst, eine
+        // Trennung das 'disconnected'-Event. Nur falls keins von beiden greift, hier neu verbinden.
         this.device.on('error', async (err) => {
             debugError(err)
             await utils.sleep(1)
-            this.reconnect()
+            if (!this.connecting && !this.device.isConnected()) {
+                this.reconnect()
+            }
         })
 
         // On heartbeat reset heartbeat timer
@@ -664,34 +681,46 @@ class TuyaDevice {
 
     // Search for and connect to device
     connectDevice() {
+        // Nie zwei Verbindungsversuche gleichzeitig (tuyapi überschreibt sonst seinen Socket)
+        if (this.connecting || this.device.isConnected()) return
+        this.connecting = true
+
         // Find device on network
         debug('Search for device id '+this.options.id)
         this.device.find().then(() => {
             debug('Found device id '+this.options.id)
             // Attempt connection to device
-            this.device.connect().catch((error) => {
+            return this.device.connect().then(() => {
+                this.connecting = false
+                // Falls die Verbindung schon wieder weg ist, bevor dieser Callback lief
+                // ('disconnected' wurde dann wegen connecting ignoriert)
+                if (!this.device.isConnected()) { this.reconnect() }
+            }).catch((error) => {
+                this.connecting = false
                 debugError(error.message)
                 this.setAvailable(false)
-                this.reconnect()
+                // Abgelehnt: Gerät ist im Netz, nur der Tuya-Dienst startet noch → schnell neu versuchen
+                const refused = error && error.code === 'ECONNREFUSED' && this.refusedRetryDelay !== null
+                this.reconnect(refused ? this.refusedRetryDelay : undefined)
             })
-        }).catch(async (error) => {
+        }, (error) => {
+            this.connecting = false
             debugError(error.message)
             this.setAvailable(false)
             debugError('Will attempt to find device again in 60 seconds')
-            await utils.sleep(60)
-            this.connectDevice()
+            this.reconnect(60000)
         })
     }
 
-    // Retry connection after reconnectDelay seconds if unable to connect
-    async reconnect() {
-        if (!this.reconnecting) {
-            this.reconnecting = true
-            debugError('Error connecting to device id '+this.options.id+'...retry in '+this.reconnectDelay+' seconds.')
-            await utils.sleep(this.reconnectDelay)
-            this.connectDevice()
-            this.reconnecting = false
-        }
+    // Retry connection after delayMs (default reconnectDelay) if unable to connect
+    async reconnect(delayMs) {
+        if (this.reconnecting || this.connecting) return
+        this.reconnecting = true
+        if (delayMs === undefined) { delayMs = this.reconnectDelay * 1000 }
+        debugError('Error connecting to device id '+this.options.id+'...retry in '+delayMs+' ms.')
+        await utils.msSleep(delayMs)
+        this.reconnecting = false
+        this.connectDevice()
     }
 
     // Republish device discovery/state data (used for Home Assistant state topic)
@@ -723,9 +752,10 @@ class TuyaDevice {
                 if (this.heartbeatsMissed > 3) {
                     debugError('Device id '+this.options.id+' not responding to heartbeats...disconnecting')
                     this.setAvailable(false)
+                    // 'disconnected' startet den Reconnect; reconnect() fängt den Fall ab,
+                    // dass tuyapi schon getrennt war und kein Event mehr sendet
                     this.device.disconnect()
-                    await utils.sleep(1)
-                    this.connectDevice()
+                    this.reconnect()
                 } else if (this.heartbeatsMissed > 0) {
                     const errMessage = this.heartbeatsMissed > 1 ? " heartbeats" : " heartbeat"
                     debugError('Device id '+this.options.id+' has missed '+this.heartbeatsMissed+errMessage)                

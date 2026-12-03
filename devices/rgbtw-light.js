@@ -9,9 +9,12 @@ const utils = require('../lib/utils')
 // Wartezeit nach dem Start, bevor eine noch nicht verbundene Leuchte in HA als 'aus' gemeldet wird
 const STARTUP_OFFLINE_DELAY = 10
 
-// Schnellere Wiederverbindung nach dem Einschalten per Wandschalter (Standardwerte,
-// reconnectDelay per devices.conf änderbar)
-const RECONNECT_DELAY = 2         // Sekunden
+// Schnelles Erkennen von Ein-/Ausschalten per Wandschalter (Standardwerte, reconnectDelay
+// und heartbeatInterval per devices.conf änderbar). Gemessen: Leuchte meldet sich ~2,4 s
+// nach dem Einschalten im Netz, lehnt dann noch ~0-2 s ab, bis ihr Tuya-Dienst läuft.
+const RECONNECT_DELAY = 0.5       // Sekunden Pause nach Timeout/nicht erreichbar/Trennung
+const REFUSED_RETRY_DELAY = 300   // ms Pause nach abgelehnter Verbindung (Leuchte startet)
+const HEARTBEAT_INTERVAL = 3      // Sekunden, Ausfall fällt nach max. ~5 s auf (statt ~12 s)
 const CONNECT_CHECK_DELAY = 300   // ms
 
 class RGBTWLight extends TuyaDevice {
@@ -27,6 +30,10 @@ class RGBTWLight extends TuyaDevice {
         this.restoreOnReconnect = this.config.restoreOnReconnect !== false
         if (!(this.config.reconnectDelay > 0)) {
             this.reconnectDelay = RECONNECT_DELAY
+        }
+        this.refusedRetryDelay = Math.min(REFUSED_RETRY_DELAY, this.reconnectDelay * 1000)
+        if (!(this.config.heartbeatInterval > 0)) {
+            this.heartbeatInterval = HEARTBEAT_INTERVAL
         }
         this.connectCheckDelay = CONNECT_CHECK_DELAY
 

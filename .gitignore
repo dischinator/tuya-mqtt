@@ -77,3 +77,4 @@ typings/
 # Local caches
 .cache
 .DS_Store
+*.pcap
