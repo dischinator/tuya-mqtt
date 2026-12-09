@@ -1,7 +1,8 @@
 services:
   tuya-mqtt:
-    # Image bauen:  podman-compose build  (oder neu bauen und starten: podman-compose up -d --build)
-    build: .
+    # Image bauen:  podman-compose build  (build: steht in docker-compose.override.yaml, die
+    # podman-compose automatisch mitlädt; diese Datei bleibt so für Portainer nutzbar, der
+    # ohne Dockerfile sonst selbst bauen will und scheitert)
     image: localhost/tuya-mqtt:latest
     pull_policy: never           # lokales Image nutzen, nicht aus Registry ziehen
     container_name: tuya-mqtt

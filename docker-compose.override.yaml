@@ -1,0 +1,6 @@
+# Wird von podman-compose / docker compose automatisch zu docker-compose.yaml geladen.
+# Nur für das Bauen auf dem Host (podman-compose build), nicht nach Portainer kopieren:
+# Ein Web-Editor-Stack hat kein Dockerfile und der Build schlägt fehl.
+services:
+  tuya-mqtt:
+    build: .

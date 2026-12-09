@@ -104,6 +104,7 @@ podman compose build
 podman compose up -d
 ```
 After code changes, rebuild and restart in one step with `podman compose up -d --build`. `podman build -t localhost/tuya-mqtt:latest .` builds the same image.
+The `build:` section lives in `docker-compose.override.yaml`, which compose loads automatically. `docker-compose.yaml` itself contains no `build:` and can be pasted into a Portainer web editor stack, which uses the locally built image (a web editor stack has no Dockerfile, so a build there fails).
 Logs (stdout/stderr only, no log files):
 ```
 podman logs -f tuya-mqtt
