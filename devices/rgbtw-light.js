@@ -474,8 +474,8 @@ class RGBTWLight extends TuyaDevice {
         debug('Querying DPS 2 for white/color mode setting...')
 
         // Check if DPS 2 contains typical values for RGBTW light
-        const mode2 = await this.device.get({"dps": 2})
-        const mode21 = await this.device.get({"dps": 21})
+        const mode2 = await this.getDps({"dps": 2})
+        const mode21 = await this.getDps({"dps": 21})
         if (mode2 && (mode2 === 'white' || mode2 === 'colour' || mode2.toString().includes('scene'))) {
             debug('Detected likely Tuya color bulb at DPS 1-5, checking more details...')
             this.guess = {'dpsPower': 1, 'dpsMode': 2, 'dpsWhiteValue': 3, 'whiteValueScale': 255, 'dpsColorTemp': 4, 'colorTempScale': 255, 'dpsColor': 5}
@@ -486,7 +486,7 @@ class RGBTWLight extends TuyaDevice {
 
         if (this.guess.dpsPower) {
             debug('Attempting to detect if bulb supports color temperature...')
-            const colorTemp = await this.device.get({"dps": this.guess.dpsColorTemp})
+            const colorTemp = await this.getDps({"dps": this.guess.dpsColorTemp})
             if (colorTemp !== '' && colorTemp >= 0 && colorTemp <= this.guess.colorTempScale) {
                 debug('Detected likely color temperature support')
             } else {
@@ -494,7 +494,7 @@ class RGBTWLight extends TuyaDevice {
                 this.guess.dpsColorTemp = 0
             }
             debug('Attempting to detect Tuya color format used by device...')
-            const color = await this.device.get({"dps": this.guess.dpsColor})
+            const color = await this.getDps({"dps": this.guess.dpsColor})
             if (this.guess.dpsPower === 1) {
                 this.guess.colorType = (color && color.length === 12) ? 'hsb' : 'hsbhex'
             } else {

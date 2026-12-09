@@ -6,6 +6,14 @@ const debugState = require('debug')('tuya-mqtt:state')
 const debugCommand = require('debug')('tuya-mqtt:command')
 const debugError = require('debug')('tuya-mqtt:error')
 
+// Timeout für Abfragen per tuyapi get() (ms). tuyapi selbst hat dort keinen Timeout: Bricht
+// die Verbindung während der Abfrage ab, würde das Promise nie erfüllt.
+const GET_TIMEOUT = 3000
+// Mindestpause vor einem erneuten Verbindungsversuch, wenn der Hostname nicht auflösbar ist (ms)
+const DNS_RETRY_DELAY = 5000
+const isDnsError = (err) => !!err && (err.code === 'ENOTFOUND' || err.code === 'EAI_AGAIN' ||
+    /ENOTFOUND|EAI_AGAIN/.test(err.message || String(err)))
+
 class TuyaDevice {
     constructor(deviceInfo) {
         this.config = deviceInfo.configDevice
@@ -140,7 +148,10 @@ class TuyaDevice {
         // Fehler während eines Verbindungsversuchs behandelt connectDevice() selbst, eine
         // Trennung das 'disconnected'-Event. Nur falls keins von beiden greift, hier neu verbinden.
         this.device.on('error', async (err) => {
-            debugError(err)
+            // Nicht auflösbarer Hostname: nur der erste Fehler wird geloggt (siehe connectDevice())
+            if (!(this.dnsErrorLogged && isDnsError(err))) {
+                debugError(err)
+            }
             await utils.sleep(1)
             if (!this.connecting && !this.device.isConnected()) {
                 this.reconnect()
@@ -158,15 +169,23 @@ class TuyaDevice {
         // Suppress topic updates while syncing device state with cached state
         this.connected = false
         for (let topic in this.deviceTopics) {
+            // Getrennt: abbrechen, nach dem Wiederverbinden startet init() die Abfrage neu
+            if (!this.device.isConnected()) {
+                debugError('Device id '+this.options.id+' disconnected while getting states, aborting')
+                return
+            }
             const key = this.deviceTopics[topic].key
             if (!this.dps[key]) { this.dps[key] = {} }
             try {
-                this.dps[key].val = await this.device.get({"dps": key})
+                this.dps[key].val = await this.getDps({"dps": key})
                 this.dps[key].updated = true
-            } catch {
-                debugError('Could not get value for device DPS key '+key)
+            } catch (err) {
+                debugError('Could not get value for device id '+this.options.id+' DPS key '+key+': '+(err && err.message ? err.message : err))
             }
         }
+        // Nur bei bestehender Verbindung freigeben, sonst würde die Heartbeat-Überwachung eine
+        // getrennte Leuchte als verbunden behandeln
+        if (!this.device.isConnected()) return
         this.connected = true
         // Force topic update now that all states are fully syncronized
         this.publishTopics()
@@ -663,7 +682,27 @@ class TuyaDevice {
         return this.config.name+' (' +(this.options.ip ? this.options.ip+', ' : '')+this.options.id+', '+this.options.key+')'
     }
 
+    // DPS-Wert(e) abfragen: nur bei bestehender Verbindung und mit Timeout. tuyapi get() baut
+    // ohne Verbindung selbst eine auf (am Schutz in connectDevice() vorbei) und hat keinen
+    // Timeout, ein Abbruch der Verbindung ließe den Aufrufer sonst endlos warten.
+    getDps(options, timeoutMs = GET_TIMEOUT) {
+        if (!this.device.isConnected()) {
+            return Promise.reject(new Error('device not connected'))
+        }
+        let timer
+        const timeout = new Promise((resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('no response within '+timeoutMs+' ms')), timeoutMs)
+        })
+        return Promise.race([this.device.get(options), timeout]).finally(() => clearTimeout(timer))
+    }
+
     set(command) {
+        // Ohne Verbindung verwerfen: tuyapi set() würde sonst selbst eine Verbindung aufbauen
+        // (parallel zu connectDevice(), tuyapi überschreibt dabei seinen Socket)
+        if (!this.device.isConnected()) {
+            debugError('Device id '+this.options.id+' not connected, discarding command '+JSON.stringify(command))
+            return Promise.resolve()
+        }
         debug('Set device '+this.options.id+' -> '+JSON.stringify(command))
         // Fehler (z. B. Timeout bei nicht erreichbarem Gerät) nur loggen, sonst würde die
         // unbehandelte Rejection den ganzen Prozess beenden
@@ -692,13 +731,25 @@ class TuyaDevice {
             // Attempt connection to device
             return this.device.connect().then(() => {
                 this.connecting = false
+                this.dnsErrorLogged = false
                 // Falls die Verbindung schon wieder weg ist, bevor dieser Callback lief
                 // ('disconnected' wurde dann wegen connecting ignoriert)
                 if (!this.device.isConnected()) { this.reconnect() }
             }).catch((error) => {
                 this.connecting = false
-                debugError(error.message)
                 this.setAvailable(false)
+                // Hostname nicht auflösbar (z. B. DNS-Eintrag einer stromlosen Leuchte entfernt):
+                // seltener versuchen und nur den ersten Fehler loggen
+                if (isDnsError(error)) {
+                    const delayMs = Math.max(DNS_RETRY_DELAY, this.reconnectDelay * 1000)
+                    if (!this.dnsErrorLogged) {
+                        debugError('Cannot resolve host '+this.options.ip+' for device id '+this.options.id+', retrying every '+delayMs+' ms (further DNS errors are not logged)')
+                        this.dnsErrorLogged = true
+                    }
+                    this.reconnect(delayMs, true)
+                    return
+                }
+                debugError(error.message)
                 // Abgelehnt: Gerät ist im Netz, nur der Tuya-Dienst startet noch → schnell neu versuchen
                 const refused = error && error.code === 'ECONNREFUSED' && this.refusedRetryDelay !== null
                 this.reconnect(refused ? this.refusedRetryDelay : undefined)
@@ -713,11 +764,13 @@ class TuyaDevice {
     }
 
     // Retry connection after delayMs (default reconnectDelay) if unable to connect
-    async reconnect(delayMs) {
+    async reconnect(delayMs, quiet) {
         if (this.reconnecting || this.connecting) return
         this.reconnecting = true
         if (delayMs === undefined) { delayMs = this.reconnectDelay * 1000 }
-        debugError('Error connecting to device id '+this.options.id+'...retry in '+delayMs+' ms.')
+        if (!quiet) {
+            debugError('Error connecting to device id '+this.options.id+'...retry in '+delayMs+' ms.')
+        }
         await utils.msSleep(delayMs)
         this.reconnecting = false
         this.connectDevice()

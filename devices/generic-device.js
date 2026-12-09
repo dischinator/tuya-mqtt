@@ -14,7 +14,7 @@ class GenericDevice extends TuyaDevice {
             // Try to get schema to at least know what DPS keys to get initial update
             let result
             try {
-                result = await this.device.get({"schema": true})
+                result = await this.getDps({"schema": true})
             } catch (err) {
                 debug('Schema request for device id '+this.config.id+' failed: '+(err && err.message ? err.message : err))
             }
