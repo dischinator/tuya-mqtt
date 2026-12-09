@@ -5,6 +5,11 @@ const debug = require('debug')('tuya-mqtt:tuyapi')
 const debugState = require('debug')('tuya-mqtt:state')
 const debugCommand = require('debug')('tuya-mqtt:command')
 const debugError = require('debug')('tuya-mqtt:error')
+// Erreichbar/nicht erreichbar: je eine Zeile pro Wechsel (Normalbetrieb)
+const debugInfo = require('debug')('tuya-mqtt:info')
+// Einzelne Verbindungsversuche, Heartbeats usw. Bei per Wandschalter stromlosen Leuchten der
+// Normalzustand, daher nicht unter error (einschalten mit DEBUG=...,tuya-mqtt:connection)
+const debugConnection = require('debug')('tuya-mqtt:connection')
 
 // Timeout für Abfragen per tuyapi get() (ms). tuyapi selbst hat dort keinen Timeout: Bricht
 // die Verbindung während der Abfrage ab, würde das Promise nie erfüllt.
@@ -151,7 +156,10 @@ class TuyaDevice {
             // Fehler eines Verbindungsversuchs loggt connectDevice() (eine Zeile je Versuch).
             // Nur die Meldung, der Stacktrace zeigt immer nur in tuyapis Socket-Handler.
             if (!this.connecting) {
-                debugError('Device id '+this.options.id+': '+(err && err.message ? err.message : err))
+                const message = (err && err.message) ? err.message : String(err)
+                // Socket-Fehler (Verbindung weg) gehören zum normalen Ein-/Ausschalten
+                const log = message.startsWith('Error from socket') ? debugConnection : debugError
+                log('Device id '+this.options.id+': '+message)
             }
             await utils.sleep(1)
             if (!this.connecting && !this.device.isConnected()) {
@@ -172,7 +180,7 @@ class TuyaDevice {
         for (let topic in this.deviceTopics) {
             // Getrennt: abbrechen, nach dem Wiederverbinden startet init() die Abfrage neu
             if (!this.device.isConnected()) {
-                debugError('Device id '+this.options.id+' disconnected while getting states, aborting')
+                debugConnection('Device id '+this.options.id+' disconnected while getting states, aborting')
                 return
             }
             const key = this.deviceTopics[topic].key
@@ -738,6 +746,7 @@ class TuyaDevice {
                 if (!this.device.isConnected()) { this.reconnect() }
             }).catch((error) => {
                 this.connecting = false
+                this.lastConnectError = error && error.message
                 this.setAvailable(false)
                 // Hostname nicht auflösbar (z. B. DNS-Eintrag einer stromlosen Leuchte entfernt):
                 // seltener versuchen und nur den ersten Fehler loggen
@@ -769,7 +778,7 @@ class TuyaDevice {
         this.reconnecting = true
         if (delayMs === undefined) { delayMs = this.reconnectDelay * 1000 }
         if (!quiet) {
-            debugError('Error connecting to device id '+this.options.id+(reason ? ' ('+reason+')' : '')+'...retry in '+delayMs+' ms.')
+            debugConnection('Error connecting to device id '+this.options.id+(reason ? ' ('+reason+')' : '')+'...retry in '+delayMs+' ms.')
         }
         await utils.msSleep(delayMs)
         this.reconnecting = false
@@ -791,6 +800,14 @@ class TuyaDevice {
         const previous = this.available
         this.available = available
         if (previous !== available) {
+            const name = (this.config.name ? this.config.name+' ' : '')+'('+this.options.id+')'
+            if (available) {
+                debugInfo('Device '+name+' is reachable')
+            } else {
+                const reason = this.lastConnectError || 'connection lost'
+                debugInfo('Device '+name+' is not reachable ('+reason+'), retrying in background')
+            }
+            this.lastConnectError = undefined
             this.onAvailabilityChange(available, previous)
         }
     }
@@ -803,7 +820,7 @@ class TuyaDevice {
         setInterval(async () => {
             if (this.connected) {
                 if (this.heartbeatsMissed > 3) {
-                    debugError('Device id '+this.options.id+' not responding to heartbeats...disconnecting')
+                    debugConnection('Device id '+this.options.id+' not responding to heartbeats...disconnecting')
                     this.setAvailable(false)
                     // 'disconnected' startet den Reconnect; reconnect() fängt den Fall ab,
                     // dass tuyapi schon getrennt war und kein Event mehr sendet
@@ -811,7 +828,7 @@ class TuyaDevice {
                     this.reconnect()
                 } else if (this.heartbeatsMissed > 0) {
                     const errMessage = this.heartbeatsMissed > 1 ? " heartbeats" : " heartbeat"
-                    debugError('Device id '+this.options.id+' has missed '+this.heartbeatsMissed+errMessage)                
+                    debugConnection('Device id '+this.options.id+' has missed '+this.heartbeatsMissed+errMessage)                
                 }
                 this.heartbeatsMissed++
             }

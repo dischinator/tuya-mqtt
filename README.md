@@ -115,6 +115,13 @@ podman compose down
 ```
 The verbosity is controlled by `DEBUG` in `docker-compose.yaml` (default `tuya-mqtt:info,tuya-mqtt:error`, use `tuya-mqtt:*` for full debugging output).
 
+| Namespace | Content |
+|---|---|
+| `tuya-mqtt:info` | MQTT connection, and one line each time a device becomes reachable or not reachable (with the reason, e.g. `EHOSTUNREACH`) |
+| `tuya-mqtt:error` | Real errors: unresolvable hostname (logged once), failed commands or queries, invalid values |
+| `tuya-mqtt:connection` | Every single connection attempt, missed heartbeats, socket errors. A light switched off at the wall switch is a normal state, so this is off by default. |
+| `tuya-mqtt:tuyapi`, `:state`, `:command`, `:discovery`, … | Detailed debugging output |
+
 ### Config files and permissions
 `docker-compose.yaml` mounts `./config.json` and `./devices.conf` (a symlink is resolved) read-only to `/app`. Both contain secrets (MQTT password, device keys), so keep them out of git and restrict access (e.g. `chmod 600`). The container runs as UID 10003, which must be able to read them:
 - rootful Podman/Docker: `chown 10003 config.json devices.conf` or a group-readable file with a group the container gets via `group_add`
