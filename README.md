@@ -100,9 +100,10 @@ tuya-mqtt can run as a hardened container (unprivileged UID 10003, read-only roo
 
 ### Build and start
 ```
-podman build -t localhost/tuya-mqtt:latest .
+podman compose build
 podman compose up -d
 ```
+After code changes, rebuild and restart in one step with `podman compose up -d --build`. `podman build -t localhost/tuya-mqtt:latest .` builds the same image.
 Logs (stdout/stderr only, no log files):
 ```
 podman logs -f tuya-mqtt

@@ -1,6 +1,7 @@
 services:
   tuya-mqtt:
-    # Image vorher bauen:  podman build -t localhost/tuya-mqtt:latest .
+    # Image bauen:  podman-compose build  (oder neu bauen und starten: podman-compose up -d --build)
+    build: .
     image: localhost/tuya-mqtt:latest
     pull_policy: never           # lokales Image nutzen, nicht aus Registry ziehen
     container_name: tuya-mqtt
