@@ -148,9 +148,10 @@ class TuyaDevice {
         // Fehler während eines Verbindungsversuchs behandelt connectDevice() selbst, eine
         // Trennung das 'disconnected'-Event. Nur falls keins von beiden greift, hier neu verbinden.
         this.device.on('error', async (err) => {
-            // Nicht auflösbarer Hostname: nur der erste Fehler wird geloggt (siehe connectDevice())
-            if (!(this.dnsErrorLogged && isDnsError(err))) {
-                debugError(err)
+            // Fehler eines Verbindungsversuchs loggt connectDevice() (eine Zeile je Versuch).
+            // Nur die Meldung, der Stacktrace zeigt immer nur in tuyapis Socket-Handler.
+            if (!this.connecting) {
+                debugError('Device id '+this.options.id+': '+(err && err.message ? err.message : err))
             }
             await utils.sleep(1)
             if (!this.connecting && !this.device.isConnected()) {
@@ -749,10 +750,9 @@ class TuyaDevice {
                     this.reconnect(delayMs, true)
                     return
                 }
-                debugError(error.message)
                 // Abgelehnt: Gerät ist im Netz, nur der Tuya-Dienst startet noch → schnell neu versuchen
                 const refused = error && error.code === 'ECONNREFUSED' && this.refusedRetryDelay !== null
-                this.reconnect(refused ? this.refusedRetryDelay : undefined)
+                this.reconnect(refused ? this.refusedRetryDelay : undefined, false, error && error.message)
             })
         }, (error) => {
             this.connecting = false
@@ -764,12 +764,12 @@ class TuyaDevice {
     }
 
     // Retry connection after delayMs (default reconnectDelay) if unable to connect
-    async reconnect(delayMs, quiet) {
+    async reconnect(delayMs, quiet, reason) {
         if (this.reconnecting || this.connecting) return
         this.reconnecting = true
         if (delayMs === undefined) { delayMs = this.reconnectDelay * 1000 }
         if (!quiet) {
-            debugError('Error connecting to device id '+this.options.id+'...retry in '+delayMs+' ms.')
+            debugError('Error connecting to device id '+this.options.id+(reason ? ' ('+reason+')' : '')+'...retry in '+delayMs+' ms.')
         }
         await utils.msSleep(delayMs)
         this.reconnecting = false
